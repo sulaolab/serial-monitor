@@ -56,7 +56,8 @@
 
 .EXAMPLE
     .\start-serial-monitor.ps1 -Profile ak-curio -Port COM17 -Detach
-    Open the monitor in its own window and return when it answers (for agents).
+    Open the monitor in a tab of the shared serial-monitor Windows Terminal
+    window and return when it answers (for agents).
 
 .EXAMPLE
     .\start-serial-monitor.ps1 -ReadOnly
@@ -90,9 +91,10 @@ param(
     # By default the Tera Term TCP tail is read/write (you can type commands).
     # Pass -ReadOnly to make it view-only.
     [switch]$ReadOnly,
-    # Run the monitor in its own new PowerShell window and return once /status
-    # answers. For agents and scripts: their shell call is not held, and the
-    # monitor outlives the caller. Closing that window stops it.
+    # Run the monitor in a tab of the shared serial-monitor Windows Terminal
+    # window and return once /status answers. For agents and scripts: their shell
+    # call is not held, and the monitor outlives the caller. Closing that tab
+    # stops it. Falls back to a separate PowerShell window when wt.exe is absent.
     [switch]$Detach,
     # Any extra flags are passed straight through to `python -m serial_monitor`
     # (e.g. --log-dir <path>, --dtr off).
@@ -345,9 +347,11 @@ if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
 }
 
 if ($Detach) {
-    # Hand the monitor to its own PowerShell window -- the same window a human
-    # would open by hand -- and return once it answers. Everything is already
-    # resolved, so the child gets explicit values and prompts for nothing.
+    # Hand the monitor to Windows Terminal and return once it answers. A named
+    # window groups every board as a tab without adding tabs to an unrelated
+    # terminal window. The first launch creates it; later launches target it.
+    # Everything is already resolved, so the child gets explicit values and
+    # prompts for nothing.
     $base = "http://{0}:{1}" -f $HttpHost, $HttpPort
     try {
         $st = Invoke-RestMethod -Uri "$base/status" -TimeoutSec 2 -ErrorAction Stop
@@ -363,10 +367,29 @@ if ($Detach) {
     # except when it dies within 15 s of starting: then it waits so the startup
     # error can be read instead of vanishing.
     $cmd = "`$Host.UI.RawUI.WindowTitle = '$title'; `$t0 = Get-Date; & '$PSCommandPath' $($childArgs -join ' '); " +
-        "if (`$LASTEXITCODE -and ((Get-Date) - `$t0).TotalSeconds -lt 15) { Read-Host ('monitor failed to start (exit ' + `$LASTEXITCODE + ') -- Enter closes this window') }"
+        "if (`$LASTEXITCODE -and ((Get-Date) - `$t0).TotalSeconds -lt 15) { Read-Host ('monitor failed to start (exit ' + `$LASTEXITCODE + ') -- Enter closes this terminal') }"
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
-    $proc = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoLogo', '-EncodedCommand', $enc) -PassThru
-    Write-Host ("Started in its own window '{0}' (pid {1}). Close it or Ctrl-C there to stop." -f $title, $proc.Id) -ForegroundColor Cyan
+    $terminal = Get-Command 'wt.exe' -ErrorAction SilentlyContinue
+    if ($terminal) {
+        # ProcessStartInfo.ArgumentList preserves the title as one argument. In
+        # contrast, Start-Process joins -ArgumentList into one string and a title
+        # containing spaces needs another fragile layer of quoting.
+        $psi = [Diagnostics.ProcessStartInfo]::new()
+        $psi.FileName = $terminal.Source
+        $psi.UseShellExecute = $true
+        foreach ($arg in @('-w', 'serial-monitor', 'new-tab', '--title', $title,
+                '--suppressApplicationTitle', 'pwsh', '-NoLogo', '-EncodedCommand', $enc)) {
+            [void]$psi.ArgumentList.Add($arg)
+        }
+        $proc = [Diagnostics.Process]::Start($psi)
+        $failureLocation = "tab '$title' in Windows Terminal window 'serial-monitor'"
+        Write-Host ("Started tab '{0}' in Windows Terminal window 'serial-monitor'. Close that tab or Ctrl-C there to stop." -f $title) -ForegroundColor Cyan
+    } else {
+        $proc = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoLogo', '-EncodedCommand', $enc) -PassThru
+        $failureLocation = "window '$title'"
+        Write-Warning 'Windows Terminal (wt.exe) was not found; using a separate PowerShell window.'
+        Write-Host ("Started in its own window '{0}' (pid {1}). Close it or Ctrl-C there to stop." -f $title, $proc.Id) -ForegroundColor Cyan
+    }
     for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Milliseconds 500
         try {
@@ -375,7 +398,7 @@ if ($Detach) {
             exit 0
         } catch { }
     }
-    Write-Error "No answer from $base/status after 15 s -- read the error in window '$title'."
+    Write-Error "No answer from $base/status after 15 s -- read the error in $failureLocation."
     exit 1
 }
 
