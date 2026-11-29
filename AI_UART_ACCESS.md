@@ -205,6 +205,27 @@ curl -s -X POST http://127.0.0.1:8080/command_wait \
 - `408` → the command **was** sent; the marker never appeared.
 - `409` → a transfer holds the gate; the command was **not** sent.
 
+**A script that must reach one specific board** (two boards of one family share a
+profile, and a COM number can come back on another board) uses
+**`POST /command_wait_guarded`** — the same body plus a required
+`expected_board_serial` (the PKOB4 serial, as `/status.board.serial` shows it):
+
+```bash
+curl -s -X POST http://127.0.0.23:8080/command_wait_guarded \
+  -H "Content-Type: application/json" \
+  -d '{"cmd":"?status","contains":"READY","timeout":10,"expected_board_serial":"020085205AUR000184"}'
+```
+- `409` → **not sent**: the open UART is next to another board, or the board could
+  not be identified (or a transfer holds the gate). The check and the write are one
+  step inside the monitor, so no reconnect can slip between them.
+- `503` → **not sent**: UART down. `408` → sent, no reply **on that connection** (a
+  reply that arrives after the UART reopened is not accepted).
+- `404` → an older monitor without this endpoint: nothing was sent. Do not fall back
+  to `/command` silently.
+
+The board is looked up again every time the UART is (re)opened, so `/status.board`
+follows a different board that comes back on the same COM number.
+
 **Why not `/command` then `/wait`:** `POST /wait` matches only what is observed
 **after the call that started it**, and never searches buffered traffic. A console
 that answers in milliseconds has already answered before a second HTTP request can

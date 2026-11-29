@@ -61,13 +61,16 @@ class _NoteEvent:
 
 
 class _Waiter:
-    __slots__ = ("needle", "min_sequence", "event", "matched", "tail")
+    __slots__ = ("needle", "min_sequence", "event", "matched", "matched_sequence", "tail")
 
     def __init__(self, needle: bytes, min_sequence: int):
         self.needle = needle
         self.min_sequence = min_sequence
         self.event = threading.Event()
         self.matched: str | None = None
+        # Sequence of the RX event that completed the match: tells which UART
+        # connection the reply came from (see SerialManager.matched_on_connection).
+        self.matched_sequence: int | None = None
         self.tail = b""
 
 
@@ -181,6 +184,15 @@ class TrafficObserver:
                 return list(self._ring)
             return list(self._ring)[-tail:]
 
+    def next_sequence(self) -> int:
+        """The sequence number the next published event will get.
+
+        Recorded when a UART connection opens, before its first byte is read, so a
+        matched event can be attributed to the connection it arrived on.
+        """
+        with self._sequence_lock:
+            return self._sequence + 1
+
     def arm_ascii(self, contains: str) -> _Waiter:
         """Register a matcher for RX observed from *now* on, and return it.
 
@@ -261,6 +273,7 @@ class TrafficObserver:
                     f"{_ts(event.timestamp)} << [raw match] "
                     f"{_render_bytes(combined)}"
                 )
+                waiter.matched_sequence = event.sequence
                 waiter.event.set()
                 continue
             keep = max(0, len(waiter.needle) - 1)
