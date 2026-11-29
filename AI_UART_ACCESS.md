@@ -226,6 +226,13 @@ curl -s -X POST http://127.0.0.23:8080/command_wait_guarded \
 The board is looked up again every time the UART is (re)opened, so `/status.board`
 follows a different board that comes back on the same COM number.
 
+A `200` also carries `connection`, the id of the UART connection the command went
+out on; `/status.connection` is the current one (0 before the first open, +1 at
+every reopen). **A script that keeps reading `/log` after the reply** (settle, then
+sample telemetry) reads `/status` once more *after* its last `/log` read and trusts
+those lines only if `connection` is still the reply's id -- otherwise the UART
+reopened in between and some of the lines may be another board's.
+
 **Why not `/command` then `/wait`:** `POST /wait` matches only what is observed
 **after the call that started it**, and never searches buffered traffic. A console
 that answers in milliseconds has already answered before a second HTTP request can

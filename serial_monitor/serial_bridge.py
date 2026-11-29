@@ -132,7 +132,6 @@ class SerialManager:
         # board of the very connection it writes to.
         self._conn_id = 0
         self._conn_board: dict | None = None
-        self._conn_start_seq: dict[int, int] = {}
 
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -190,9 +189,21 @@ class SerialManager:
             self._board_port = self.port
         return self._board
 
+    @property
+    def connection_id(self) -> int:
+        """Id of the latest UART connection: 0 before the first open, +1 at every (re)open.
+
+        A client that read data over a time window compares this before and after
+        it: an unchanged id means every byte in between came from one connection
+        (and therefore from the board bound to it).
+        """
+        with self._ser_lock:
+            return self._conn_id
+
     def status(self) -> dict:
         return {
             "connected": self.connected,
+            "connection": self.connection_id,
             "port": self.port,
             "board": self.board(),
             "baud": self.baud,
@@ -262,11 +273,7 @@ class SerialManager:
         attached now -- possibly another board -- and is not the answer to a
         command written on ``conn``.
         """
-        seq = getattr(handle, "matched_sequence", None)
-        with self._ser_lock:
-            lo = self._conn_start_seq.get(conn)
-            hi = self._conn_start_seq.get(conn + 1)
-        return seq is not None and lo is not None and seq >= lo and (hi is None or seq < hi)
+        return conn > 0 and getattr(handle, "matched_conn", None) == conn
 
     def send_raw(self, data: bytes, *, source: str | None = None) -> None:
         """Write bytes verbatim, then publish a passive TX observation copy.
@@ -392,11 +399,7 @@ class SerialManager:
                 self._ser = ser
                 self._conn_id += 1
                 self._conn_board = board
-                # No RX of this connection has been published yet (this thread is
-                # the only RX publisher), so every RX event from here on is ours.
-                self._conn_start_seq[self._conn_id] = self._observer.next_sequence()
-                for old in [k for k in self._conn_start_seq if k < self._conn_id - 8]:
-                    del self._conn_start_seq[old]
+                conn_id = self._conn_id
             self._connected.set()
             self._note(
                 f"[monitor] connected {self.port} @ {self.baud} "
@@ -412,7 +415,7 @@ class SerialManager:
                     # Data-plane delivery happens first. Observation is a
                     # best-effort immutable copy and can never gate forwarding.
                     self._fanout_raw(data)
-                    self._observer.publish("rx", data, source="uart")
+                    self._observer.publish("rx", data, source="uart", conn=conn_id)
             except Exception as exc:
                 if not self._stop.is_set():
                     self._note(f"[monitor] {self.port} read error: {exc}")

@@ -52,6 +52,8 @@ class TrafficEvent:
     direction: Direction
     data: bytes
     source: str | None = None
+    # UART connection the bytes arrived on (SerialManager's connection id), or None.
+    conn: int | None = None
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -61,17 +63,20 @@ class _NoteEvent:
 
 
 class _Waiter:
-    __slots__ = ("needle", "min_sequence", "event", "matched", "matched_sequence", "tail")
+    __slots__ = ("needle", "min_sequence", "event", "matched", "matched_conn", "tail", "tail_conn")
 
     def __init__(self, needle: bytes, min_sequence: int):
         self.needle = needle
         self.min_sequence = min_sequence
         self.event = threading.Event()
         self.matched: str | None = None
-        # Sequence of the RX event that completed the match: tells which UART
-        # connection the reply came from (see SerialManager.matched_on_connection).
-        self.matched_sequence: int | None = None
+        # Connection of the RX bytes that completed the match.  The partial-match
+        # tail is per connection too (tail_conn): bytes of a closed connection are
+        # never joined with bytes of the next one, so a whole match always comes
+        # from one connection (see SerialManager.matched_on_connection).
+        self.matched_conn: int | None = None
         self.tail = b""
+        self.tail_conn: int | None = None
 
 
 class TrafficObserver:
@@ -152,6 +157,7 @@ class TrafficObserver:
         data: bytes,
         *,
         source: str | None = None,
+        conn: int | None = None,
     ) -> None:
         if not data:
             return
@@ -164,6 +170,7 @@ class TrafficObserver:
             direction=direction,
             data=bytes(data),
             source=source,
+            conn=conn,
         )
         try:
             self._queue.put_nowait(event)
@@ -183,15 +190,6 @@ class TrafficObserver:
             if tail >= len(self._ring):
                 return list(self._ring)
             return list(self._ring)[-tail:]
-
-    def next_sequence(self) -> int:
-        """The sequence number the next published event will get.
-
-        Recorded when a UART connection opens, before its first byte is read, so a
-        matched event can be attributed to the connection it arrived on.
-        """
-        with self._sequence_lock:
-            return self._sequence + 1
 
     def arm_ascii(self, contains: str) -> _Waiter:
         """Register a matcher for RX observed from *now* on, and return it.
@@ -267,13 +265,16 @@ class TrafficObserver:
         for waiter in waiters:
             if waiter.event.is_set() or event.sequence < waiter.min_sequence:
                 continue
+            if waiter.tail_conn != event.conn:
+                waiter.tail = b""               # never join two connections' bytes
+                waiter.tail_conn = event.conn
             combined = waiter.tail + event.data
             if waiter.needle in combined:
                 waiter.matched = (
                     f"{_ts(event.timestamp)} << [raw match] "
                     f"{_render_bytes(combined)}"
                 )
-                waiter.matched_sequence = event.sequence
+                waiter.matched_conn = event.conn
                 waiter.event.set()
                 continue
             keep = max(0, len(waiter.needle) - 1)
