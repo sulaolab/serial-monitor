@@ -204,3 +204,31 @@ def test_expected_board_serial_is_required(monkeypatch):
         res = client.post("/command_wait_guarded", json={"cmd": "?v", "contains": "OK", "timeout": 1})
     assert res.status_code == 422
     assert bench.written == []
+
+
+def test_a_partial_match_never_spans_two_connections(monkeypatch):
+    """Review 2026-11-30 (8-3): "RA" from the old connection + "TE" from the new one matched "RATE"."""
+    bench = Bench()
+    mgr = make(monkeypatch, bench)
+    mgr.start()
+    try:
+        assert wait_for(lambda: mgr.connected)
+        handle = mgr.arm_wait("RATE")
+        bench.current().rx.put(b"RA")          # the old connection's last bytes ...
+        time.sleep(0.2)
+        bench.current().rx.put(None)           # ... then it is unplugged
+        assert wait_for(lambda: len(bench.ports) == 2 and mgr.connected)
+        bench.reply = b"TE\r\n"                # the new connection's reply completes the needle
+        conn = mgr.send_expecting_board("?v", S184)
+        assert mgr.wait_armed(handle, 1.0) is None
+        assert conn == 2
+
+        # the same split inside ONE connection still matches, and is attributed to it
+        handle = mgr.arm_wait("RATE")
+        bench.reply = b"RA"
+        conn = mgr.send_expecting_board("?v", S184)
+        bench.current().rx.put(b"TE\r\n")
+        assert mgr.wait_armed(handle, 1.0) is not None
+        assert mgr.matched_on_connection(handle, conn)
+    finally:
+        mgr.stop()
