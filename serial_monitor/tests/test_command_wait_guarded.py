@@ -251,3 +251,20 @@ def test_connection_id_ties_a_reply_to_later_log_lines(monkeypatch):
         st = client.get("/status").json()
     assert st["connection"] == conn + 1
     assert st["board"]["serial"] == S181
+
+
+def test_a_restarted_monitor_reports_a_new_instance(monkeypatch):
+    """Review 2026-11-30 (10-1): two monitor processes on one board both report connection=1;
+    run_sweep switched to the new one mid-cell and kept the cell.  The instance tells them apart."""
+    seen = []
+    for _ in range(2):
+        bench = Bench()
+        mgr = make(monkeypatch, bench)
+        with TestClient(create_app(mgr)) as client:
+            assert wait_for(lambda: mgr.connected)
+            res = guarded(client, S184)
+            st = client.get("/status").json()
+        assert res.status_code == 200, res.text
+        assert res.json()["instance"] == st["instance"] and res.json()["connection"] == st["connection"] == 1
+        seen.append(st["instance"])
+    assert seen[0] and seen[1] and seen[0] != seen[1]

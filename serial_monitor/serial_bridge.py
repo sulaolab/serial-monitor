@@ -8,6 +8,7 @@ their failure or back-pressure never changes the UART/TCP data plane.
 from __future__ import annotations
 
 import threading
+import uuid
 
 import serial
 
@@ -132,6 +133,10 @@ class SerialManager:
         # board of the very connection it writes to.
         self._conn_id = 0
         self._conn_board: dict | None = None
+        # Connection ids restart at 1 in every process, so (instance, connection)
+        # is the pair a client compares: a restarted monitor on the same bind
+        # reports a new instance even when its connection id is 1 again.
+        self.instance_id = uuid.uuid4().hex
 
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -193,9 +198,10 @@ class SerialManager:
     def connection_id(self) -> int:
         """Id of the latest UART connection: 0 before the first open, +1 at every (re)open.
 
-        A client that read data over a time window compares this before and after
-        it: an unchanged id means every byte in between came from one connection
-        (and therefore from the board bound to it).
+        Unique only within this process (see ``instance_id``).  A client that read
+        data over a time window compares (instance_id, connection_id) before and
+        after it: an unchanged pair means every byte in between came from one
+        connection (and therefore from the board bound to it).
         """
         with self._ser_lock:
             return self._conn_id
@@ -203,6 +209,7 @@ class SerialManager:
     def status(self) -> dict:
         return {
             "connected": self.connected,
+            "instance": self.instance_id,
             "connection": self.connection_id,
             "port": self.port,
             "board": self.board(),
