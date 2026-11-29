@@ -274,7 +274,9 @@ def create_app(
 
         409 = NOT sent (board different or unidentified, or a transfer holds the
         gate); 503 = NOT sent (UART down); 408 = sent, no reply on that
-        connection.
+        connection.  200 carries ``connection``, the id ``/status`` reports as
+        ``connection``: a client that goes on reading /log after the reply
+        checks that id is unchanged before it trusts those lines.
         """
         handle = mgr.arm_wait(body.contains)
         try:
@@ -313,6 +315,7 @@ def create_app(
             "contains": body.contains,
             "line": matched,
             "board_serial": body.expected_board_serial,
+            "connection": conn,
         }
 
     @app.post("/xmodem_send")

@@ -189,9 +189,21 @@ class SerialManager:
             self._board_port = self.port
         return self._board
 
+    @property
+    def connection_id(self) -> int:
+        """Id of the latest UART connection: 0 before the first open, +1 at every (re)open.
+
+        A client that read data over a time window compares this before and after
+        it: an unchanged id means every byte in between came from one connection
+        (and therefore from the board bound to it).
+        """
+        with self._ser_lock:
+            return self._conn_id
+
     def status(self) -> dict:
         return {
             "connected": self.connected,
+            "connection": self.connection_id,
             "port": self.port,
             "board": self.board(),
             "baud": self.baud,
