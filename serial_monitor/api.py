@@ -7,6 +7,10 @@ Endpoints (all JSON):
     POST /wait {contains,timeout}  -> passively match raw UART RX bytes
     POST /command_wait {cmd,contains,timeout}
                                    -> send and match, matcher armed first
+    POST /command_wait_guarded {cmd,contains,timeout,expected_board_serial}
+                                   -> the same, sent only if the open UART is next
+                                      to that PKOB4 (checked in the same lock as
+                                      the write); reply must come on that connection
     POST /xmodem_send {path,...}   -> send a host file to the board over XMODEM
 
 /command followed by /wait is NOT reliable and never was: /wait only matches bytes
@@ -44,7 +48,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .serial_bridge import SerialManager
+from .serial_bridge import BoardMismatch, SerialManager
 from .tx_gate import TxBlocked, TxGateBusy
 from .xmodem_send import xmodem_send
 
@@ -62,6 +66,13 @@ class CommandWaitIn(BaseModel):
     cmd: str
     contains: str = Field(..., min_length=1)
     timeout: float = Field(15.0, gt=0, le=600)
+
+
+class CommandWaitGuardedIn(CommandWaitIn):
+    # Required, no default: a new path rather than a new optional field on
+    # /command_wait, because an older monitor silently ignores an unknown field
+    # and would send unchecked -- an older monitor answers a new path with 404.
+    expected_board_serial: str = Field(..., min_length=1)
 
 
 class XmodemSendIn(BaseModel):
@@ -248,6 +259,60 @@ def create_app(
             "matched": True,
             "contains": body.contains,
             "line": matched,
+        }
+
+    @app.post("/command_wait_guarded")
+    def command_wait_guarded(body: CommandWaitGuardedIn):
+        """``/command_wait``, but only to the board the caller names.
+
+        The URL names a COM port, not a board, and two boards of one family share
+        a profile name.  So the caller states the PKOB4 serial it means; the
+        monitor compares it with the board bound to the open connection and
+        writes in the same lock (no check-then-send window).  The matcher is armed
+        first as in ``/command_wait``, and a reply only counts if it arrived on
+        the connection the command was written to.
+
+        409 = NOT sent (board different or unidentified, or a transfer holds the
+        gate); 503 = NOT sent (UART down); 408 = sent, no reply on that
+        connection.
+        """
+        handle = mgr.arm_wait(body.contains)
+        try:
+            conn = mgr.send_expecting_board(body.cmd, body.expected_board_serial)
+        except BoardMismatch as exc:
+            mgr.wait_armed(handle, 0)
+            raise HTTPException(status_code=409, detail=f"{exc}; the command was NOT sent")
+        except TxBlocked as blocked:
+            mgr.wait_armed(handle, 0)
+            raise _gate_409(blocked.blocker)
+        except ConnectionError as exc:
+            mgr.wait_armed(handle, 0)
+            raise HTTPException(status_code=503, detail=str(exc))
+
+        matched = mgr.wait_armed(handle, body.timeout)
+        if matched is None:
+            raise HTTPException(
+                status_code=408,
+                detail=(
+                    f"sent {body.cmd!r}, then timed out after {body.timeout}s "
+                    f"waiting for '{body.contains}'"
+                ),
+            )
+        if not mgr.matched_on_connection(handle, conn):
+            raise HTTPException(
+                status_code=408,
+                detail=(
+                    f"sent {body.cmd!r}; '{body.contains}' arrived only after the UART "
+                    "reconnected (possibly another board), so it is not this command's reply"
+                ),
+            )
+        return {
+            "ok": True,
+            "sent": body.cmd,
+            "matched": True,
+            "contains": body.contains,
+            "line": matched,
+            "board_serial": body.expected_board_serial,
         }
 
     @app.post("/xmodem_send")

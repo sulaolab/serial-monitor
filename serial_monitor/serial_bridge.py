@@ -16,8 +16,25 @@ from .log_writer import LogWriter
 from .traffic_observer import DEFAULT_RING_SIZE, TrafficObserver
 from .tx_gate import TxBlocked, TxGate
 
-__all__ = ["SerialManager", "TxBlocked", "PARITY_MAP", "STOPBITS_MAP",
-           "BYTESIZE_MAP", "TERMINATORS"]
+__all__ = ["SerialManager", "TxBlocked", "BoardMismatch", "PARITY_MAP",
+           "STOPBITS_MAP", "BYTESIZE_MAP", "TERMINATORS"]
+
+
+class BoardMismatch(Exception):
+    """A guarded write was refused: the open UART is not next to the expected board.
+
+    Nothing was written.  ``actual`` is the PKOB4 serial bound to the current
+    connection, or None when the board could not be identified.
+    """
+
+    def __init__(self, expected: str, actual: str | None):
+        self.expected = expected
+        self.actual = actual
+        super().__init__(
+            f"the UART is next to PKOB4 {actual!r}, not the expected {expected!r}"
+            if actual else
+            f"the board next to this UART could not be identified; expected PKOB4 {expected!r}"
+        )
 
 
 PARITY_MAP = {
@@ -108,6 +125,14 @@ class SerialManager:
 
         self._board: dict | None = None
         self._board_port: str | None = None
+        # The board is bound to each UART connection, looked up again every time
+        # the port is (re)opened: the same COM number can come back attached to a
+        # different board, and a per-port cache would keep naming the old one.
+        # Guarded by _ser_lock together with _ser, so a guarded write checks the
+        # board of the very connection it writes to.
+        self._conn_id = 0
+        self._conn_board: dict | None = None
+        self._conn_start_seq: dict[int, int] = {}
 
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -146,11 +171,17 @@ class SerialManager:
         return self._connected.is_set()
 
     def board(self) -> dict | None:
-        """The debugger next to this UART (PKOB4 serial), looked up once per port.
+        """The debugger next to this UART (PKOB4 serial).
 
         Two boards of one family share a profile name; this is what tells them
         apart. ``None`` = not found (not Windows, no debugger on the same hub).
+        Once the port has been opened, this is the board bound to the latest
+        connection (looked up at each open, kept while briefly disconnected);
+        before the first open it is looked up once per port.
         """
+        with self._ser_lock:
+            if self._conn_id:
+                return self._conn_board
         if self._board_port != self.port:
             try:
                 self._board = debugger_next_to(self.port)
@@ -197,6 +228,45 @@ class SerialManager:
         """
         with self.tx_gate.write_permit(source or "writer"):
             self.send_raw(data, source=source)
+
+    def send_expecting_board(self, cmd: str, expected_serial: str, *,
+                             source: str = "http-command-guarded") -> int:
+        """Write a command only if the open UART is next to ``expected_serial``.
+
+        The board check and the write happen under one ``_ser_lock``, on the same
+        connection object, so no reconnect can slip between them.  Raises
+        ``BoardMismatch`` (board different or unknown), ``TxBlocked`` or
+        ``ConnectionError``; in every case nothing was written.  Returns the id of
+        the connection written to, for :meth:`matched_on_connection`.
+        """
+        payload = (cmd + self._terminator).encode("utf-8", errors="replace")
+        want = (expected_serial or "").strip()
+        with self.tx_gate.write_permit(source):
+            with self._ser_lock:
+                ser = self._ser
+                if ser is None or not self._connected.is_set():
+                    raise ConnectionError(f"UART {self.port} is not connected")
+                actual = (self._conn_board or {}).get("serial")
+                if not want or not actual or actual.strip().upper() != want.upper():
+                    raise BoardMismatch(want, actual)
+                ser.write(payload)
+                ser.flush()
+                conn = self._conn_id
+            self._observer.publish("tx", payload, source=source)
+        return conn
+
+    def matched_on_connection(self, handle, conn: int) -> bool:
+        """True when an armed waiter's match arrived on connection ``conn``.
+
+        A reply that arrives after the UART reopened came from whatever is
+        attached now -- possibly another board -- and is not the answer to a
+        command written on ``conn``.
+        """
+        seq = getattr(handle, "matched_sequence", None)
+        with self._ser_lock:
+            lo = self._conn_start_seq.get(conn)
+            hi = self._conn_start_seq.get(conn + 1)
+        return seq is not None and lo is not None and seq >= lo and (hi is None or seq < hi)
 
     def send_raw(self, data: bytes, *, source: str | None = None) -> None:
         """Write bytes verbatim, then publish a passive TX observation copy.
@@ -313,8 +383,20 @@ class SerialManager:
             except Exception as exc:
                 self._note(f"[monitor] DTR/RTS set failed: {exc}")
 
+            # Identify the board of THIS connection before anyone can write to it.
+            try:
+                board = debugger_next_to(self.port)
+            except Exception:
+                board = None
             with self._ser_lock:
                 self._ser = ser
+                self._conn_id += 1
+                self._conn_board = board
+                # No RX of this connection has been published yet (this thread is
+                # the only RX publisher), so every RX event from here on is ours.
+                self._conn_start_seq[self._conn_id] = self._observer.next_sequence()
+                for old in [k for k in self._conn_start_seq if k < self._conn_id - 8]:
+                    del self._conn_start_seq[old]
             self._connected.set()
             self._note(
                 f"[monitor] connected {self.port} @ {self.baud} "

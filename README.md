@@ -220,6 +220,7 @@ somebody made rather than a warning that scrolled past.
 | `GET` | `/status` | UART state + TCP clients + `tx_gate` |
 | `POST` | `/command` `{cmd}` | send one console line (409 while a transfer holds the gate) |
 | `POST` | `/command_wait` `{cmd,contains,timeout}` | send **and** match, with the matcher armed first — use this for a reply you provoked |
+| `POST` | `/command_wait_guarded` `{cmd,contains,timeout,expected_board_serial}` | `/command_wait`, sent only if the open UART is next to that PKOB4 (checked in the same lock as the write; 409 = not sent) and matched only on that connection — use this from scripts that must not reach another board |
 | `POST` | `/wait` `{contains,timeout}` | block until a marker appears in RX; matches only what arrives **after** the call |
 | `GET` | `/log?tail=N` | recent RX/TX lines |
 | `POST` | `/xmodem_send` `{path,arm_cmd,…}` | push a host file to the board's XMODEM receiver |
