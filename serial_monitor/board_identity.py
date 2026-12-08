@@ -7,6 +7,10 @@ serial is a Windows-made instance string) and the PKOB4 debugger
 --list`` prints). Two boards of one family share a profile name, so the profile
 alone cannot tell them apart; the PKOB4 serial can.
 
+A Curiosity Nano has no separate bridge: its UART is the CDC of the on-board
+nEDBG (VID_03EB&PID_2175), whose USB serial is the kit serial that
+``flash_nedbg --list`` prints (e.g. MC020129402AUR000835) -- found as "self".
+
 Lookup: the UART's USB device -> its parent hub -> the hub's other children,
 keeping the ones whose USB serial looks like a debugger serial. Windows-only
 (cfgmgr32); elsewhere, or when nothing is found, the answer is ``None`` and
@@ -22,6 +26,7 @@ import sys
 # Debugger USB IDs whose instance segment is the tool's own serial number.
 DEBUGGER_IDS = {
     ("04D8", "810B"): "pkob4",
+    ("03EB", "2175"): "nedbg",   # Curiosity Nano on-board debugger (added 2026-12-08)
 }
 
 _CR_SUCCESS = 0
@@ -69,10 +74,10 @@ def _uart_usb_instance(port: str) -> str | None:
 
 
 def debugger_next_to(port: str | None) -> dict | None:
-    """``{"tool": "pkob4", "serial": "...", "usb_id": "..."}`` or ``None``.
+    """``{"tool": "pkob4" | "nedbg", "serial": "...", "usb_id": "..."}`` or ``None``.
 
-    If the UART itself is the debugger's CDC (a PKOB4 also exposes one), the
-    serial comes straight from it. More than one debugger on the same hub is
+    If the UART itself is the debugger's CDC (a PKOB4 also exposes one; a nano's
+    nEDBG CDC is its only UART), the serial comes straight from it. More than one debugger on the same hub is
     reported as ``None``: that hub does not identify a single board.
     """
     if not port:
