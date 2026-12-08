@@ -56,3 +56,54 @@ def test_hub_lookup_unavailable_is_none(monkeypatch):
         lambda: [_Port("COM17", 0x04D8, 0x00DD, "6&2082AB8B&0&2")])
     monkeypatch.setattr(bi, "_cfgmgr", lambda: None)
     assert bi.debugger_next_to("COM17") is None
+
+
+# --- same-hub walk (2026-12-08 review P1-1): only a PKOB4 may name a *neighbouring* UART.
+# A nano's nEDBG is its own UART, so finding one on the same hub as some other bridge says
+# nothing about that bridge's board. The fake cfgmgr32 below drives the real hub-walk path.
+
+_BRIDGE = "USB\\VID_04D8&PID_00DD\\6&2082AB8B&0&2"
+_PKOB4_A = "USB\\VID_04D8&PID_810B\\020085204RYN000318"
+_PKOB4_B = "USB\\VID_04D8&PID_810B\\020085205AUR000184"
+_NEDBG = "USB\\VID_03EB&PID_2175\\MC020129402AUR000835"
+
+
+class _FakeCm:
+    """Locate -> node 1, parent of node 1 -> hub 100; the hub's children are 1..n."""
+
+    def CM_Locate_DevNodeW(self, ref, inst, flags):
+        ref._obj.value = 1
+        return 0
+
+    def CM_Get_Parent(self, ref, node, flags):
+        ref._obj.value = 100
+        return 0
+
+
+def _hub(monkeypatch, siblings):
+    ids = [_BRIDGE] + list(siblings)
+    monkeypatch.setattr(
+        "serial.tools.list_ports.comports",
+        lambda: [_Port("COM17", 0x04D8, 0x00DD, "6&2082AB8B&0&2")])
+    monkeypatch.setattr(bi, "_cfgmgr", lambda: _FakeCm())
+    monkeypatch.setattr(bi, "_children", lambda cm, parent: iter(range(1, len(ids) + 1)))
+    monkeypatch.setattr(bi, "_device_id", lambda cm, child: ids[child - 1])
+    return bi.debugger_next_to("COM17")
+
+
+def test_bridge_next_to_only_an_nedbg_is_none(monkeypatch):
+    assert _hub(monkeypatch, [_NEDBG]) is None
+
+
+def test_bridge_next_to_one_pkob4_is_that_pkob4(monkeypatch):
+    assert _hub(monkeypatch, [_PKOB4_A]) == {
+        "tool": "pkob4", "serial": "020085204RYN000318", "usb_id": _PKOB4_A, "via": "same-hub"}
+
+
+def test_nedbg_on_the_hub_does_not_hide_the_pkob4(monkeypatch):
+    got = _hub(monkeypatch, [_NEDBG, _PKOB4_A])
+    assert got == {"tool": "pkob4", "serial": "020085204RYN000318", "usb_id": _PKOB4_A, "via": "same-hub"}
+
+
+def test_two_pkob4_on_one_hub_is_none(monkeypatch):
+    assert _hub(monkeypatch, [_PKOB4_A, _PKOB4_B]) is None
