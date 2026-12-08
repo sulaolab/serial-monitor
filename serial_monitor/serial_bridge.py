@@ -175,7 +175,7 @@ class SerialManager:
         return self._connected.is_set()
 
     def board(self) -> dict | None:
-        """The debugger next to this UART (PKOB4 serial).
+        """The debugger next to this UART (PKOB4 serial, or a nano's nEDBG serial).
 
         Two boards of one family share a profile name; this is what tells them
         apart. ``None`` = not found (not Windows, no debugger on the same hub).

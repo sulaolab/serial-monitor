@@ -7,8 +7,14 @@ serial is a Windows-made instance string) and the PKOB4 debugger
 --list`` prints). Two boards of one family share a profile name, so the profile
 alone cannot tell them apart; the PKOB4 serial can.
 
-Lookup: the UART's USB device -> its parent hub -> the hub's other children,
-keeping the ones whose USB serial looks like a debugger serial. Windows-only
+A Curiosity Nano has no separate bridge: its UART is the CDC of the on-board
+nEDBG (VID_03EB&PID_2175), whose USB serial is the kit serial that
+``flash_nedbg --list`` prints (e.g. MC020129402AUR000835) -- found as "self".
+
+Lookup: if the UART is itself a debugger's CDC (PKOB4 or nEDBG), that is the
+answer ("self"). Otherwise the UART's USB device -> its parent hub -> the hub's
+other children, keeping only PKOB4s ("same-hub"): an nEDBG is never used to name
+a neighbouring UART, since it is its own board's UART. Windows-only
 (cfgmgr32); elsewhere, or when nothing is found, the answer is ``None`` and
 /status says so instead of guessing.
 """
@@ -22,7 +28,14 @@ import sys
 # Debugger USB IDs whose instance segment is the tool's own serial number.
 DEBUGGER_IDS = {
     ("04D8", "810B"): "pkob4",
+    ("03EB", "2175"): "nedbg",   # Curiosity Nano on-board debugger (added 2026-12-08)
 }
+
+# Tools that may name a *neighbouring* UART on the same hub. Only a PKOB4 base pairs a
+# separate bridge with its debugger; an nEDBG is its own UART ("self" only), so an nEDBG
+# found next to some other bridge says nothing about that bridge's board -- counting it
+# would mislabel the bridge, or hide the real PKOB4 as "two debuggers" (review 2026-12-08).
+SAME_HUB_TOOLS = frozenset({"pkob4"})
 
 _CR_SUCCESS = 0
 _ID_RE = re.compile(r"^USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})\\([^\\]+)$", re.I)
@@ -69,11 +82,12 @@ def _uart_usb_instance(port: str) -> str | None:
 
 
 def debugger_next_to(port: str | None) -> dict | None:
-    """``{"tool": "pkob4", "serial": "...", "usb_id": "..."}`` or ``None``.
+    """``{"tool": "pkob4" | "nedbg", "serial": "...", "usb_id": "..."}`` or ``None``.
 
-    If the UART itself is the debugger's CDC (a PKOB4 also exposes one), the
-    serial comes straight from it. More than one debugger on the same hub is
-    reported as ``None``: that hub does not identify a single board.
+    If the UART itself is the debugger's CDC (a PKOB4 also exposes one; a nano's
+    nEDBG CDC is its only UART), the serial comes straight from it. Otherwise only a
+    PKOB4 on the same hub counts (an nEDBG there is ignored); more than one PKOB4 on the
+    same hub is reported as ``None``: that hub does not identify a single board.
     """
     if not port:
         return None
@@ -100,7 +114,7 @@ def debugger_next_to(port: str | None) -> dict | None:
         if not cm_:
             continue
         key = (cm_.group(1).upper(), cm_.group(2).upper())
-        if key in DEBUGGER_IDS:
+        if DEBUGGER_IDS.get(key) in SAME_HUB_TOOLS:
             found.append({"tool": DEBUGGER_IDS[key], "serial": cm_.group(3),
                           "usb_id": cid, "via": "same-hub"})
     return found[0] if len(found) == 1 else None

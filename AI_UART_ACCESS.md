@@ -152,9 +152,14 @@ say `"profile": "ak-curio"`). `/status` therefore also carries `board`: the
 debugger found on the same USB hub as the UART, e.g.
 `"board": {"tool": "pkob4", "serial": "020085204RYN000318", "via": "same-hub"}`.
 That serial is the one `reset_pkob4 --list` / `flashauto -Serial` take, so match
-the monitor to the board you flash by it. `board: null` means it could not be
-determined (not Windows, no debugger on that hub, or two debuggers on one hub) --
-do not guess then.
+the monitor to the board you flash by it. A Curiosity Nano's UART is its nEDBG's own
+CDC, so there it reads `{"tool": "nedbg", "serial": "MC020129402AUR000835", "via": "self"}`
+-- the serial `flash_nedbg --list` / `flash-nedbg-nano.ps1 -Serial` take (since 2026-12-08;
+before, nano monitors said `board: null`). A PKOB4 is found either as the UART
+itself or on the same hub; an nEDBG **only as the UART itself** -- an nEDBG that
+merely shares a hub with some other UART bridge is never used to name that bridge.
+`board: null` means it could not be determined (not Windows, no PKOB4 on that hub,
+or two PKOB4s on one hub) -- do not guess then.
 
 Examples below use `127.0.0.1:8080` as a stand-in. Substitute
 `127.0.0.<COM-number>:8080` for the monitor you mean.
